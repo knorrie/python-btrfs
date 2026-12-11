@@ -204,38 +204,34 @@ def main():
             return STATE_UNKNOWN
 
     state = STATE_OK
-    msg = []
+    fs_status = []
     summaries = []
     fsids = set()
     for path in paths:
-        # With a single filesystem the output stays as it always was
-        prefix = "" if args.mountpoint is not None else "{}: ".format(path)
         try:
             fs = btrfs.FileSystem(path)
         except OSError as e:
-            state = worst_state(state, STATE_CRITICAL)
-            msg.append("Unable to open BTRFS filesystem at {}: {}".format(path, e))
-            continue
-        with fs:
-            # Subvolumes and other multiple mounts of a filesystem are checked once
-            if fs.fsid in fsids:
-                continue
-            fsids.add(fs.fsid)
-            try:
-                fs_state, fs_msg, fs_summary = check_filesystem(args, fs)
-            except OSError as e:
-                state = worst_state(state, STATE_UNKNOWN)
-                msg.append("Unable to check BTRFS filesystem at {}: {}".format(path, e))
-                continue
+            fs_state = STATE_CRITICAL
+            fs_msg = ["Unable to open BTRFS filesystem: {}".format(e)]
+        else:
+            with fs:
+                # Subvolumes and other multiple mounts of a filesystem are checked once
+                if fs.fsid in fsids:
+                    continue
+                fsids.add(fs.fsid)
+                try:
+                    fs_state, fs_msg, fs_summary = check_filesystem(args, fs)
+                    summaries.append("{}: {}".format(path, ", ".join(fs_summary)))
+                except OSError as e:
+                    fs_state = STATE_UNKNOWN
+                    fs_msg = ["Unable to check BTRFS filesystem: {}".format(e)]
         state = worst_state(state, fs_state)
-        msg.extend(prefix + line for line in fs_msg)
-        summaries.append(prefix + ", ".join(fs_summary))
+        status = "{} {}".format(path, state_str_map[fs_state])
+        if len(fs_msg) > 0:
+            status += ": " + ", ".join(fs_msg)
+        fs_status.append(status)
 
-    if len(msg) > 0:
-        print("BTRFS {}: ".format(state_str_map[state]), end='')
-        print(", ".join(msg))
-    else:
-        print("BTRFS OK")
+    print("BTRFS {}: {}".format(state_str_map[state], "; ".join(fs_status)))
     for summary in summaries:
         print(summary)
     return state
