@@ -34,6 +34,21 @@ def worst_state(state_a, state_b):
     return max(state_a, state_b, key=state_severity.index)
 
 
+def min_threshold(value):
+    """Nagios threshold range that alerts when the value is lower than the
+    given one, or no threshold if it is 0."""
+    if value > 0:
+        return "{}:".format(value)
+    return ""
+
+
+def format_perfdata(path, perfdata):
+    label, value, uom, warn, crit, min_value, max_value = perfdata
+    label = "{} {}".format(path, label).replace("'", "''")
+    return "'{}'={}{};{};{};{};{}".format(
+        label, value, uom, warn, crit, min_value, max_value).rstrip(';')
+
+
 def get_args():
     parser = argparse.ArgumentParser("Check BTRFS filesystem usage")
     parser.add_argument('-awg', '--allocated-warning-gib', type=int, default=0,
@@ -130,20 +145,33 @@ def check_usage(args, fs):
         bups(usage.unallocatable_soft), bups(usage.unallocatable_reclaimable)))
     summary.append("Virtual used: {} ({}%)".format(bups(usage.virtual_used), used_pct))
 
+    # label, value, unit, warning, critical, min, max
+    perfdata = [
+        ('allocated', usage.allocated, 'B', '', '', 0, usage.allocatable),
+        ('allocated_pct', allocated_pct, '%', args.allocated_warning_percent,
+         args.allocated_critical_percent, 0, 100),
+        ('unallocated', usage.allocatable_left, 'B',
+         min_threshold(args.allocated_warning_gib * GiB),
+         min_threshold(args.allocated_critical_gib * GiB), 0, usage.allocatable),
+        ('used', usage.virtual_used, 'B', '', '', 0, usage.virtual_used + usage.free_data),
+    ]
+
     if critical:
-        return STATE_CRITICAL, msg, summary
+        return STATE_CRITICAL, msg, summary, perfdata
     if warning:
-        return STATE_WARNING, msg, summary
-    return STATE_OK, msg, summary
+        return STATE_WARNING, msg, summary, perfdata
+    return STATE_OK, msg, summary, perfdata
 
 
 def check_dev_stats(fs):
     state = STATE_OK
     msg = []
     summary = []
+    errors = 0
     devices = list(fs.devices())
     for device in devices:
         stats = fs.dev_stats(device.devid)
+        errors += sum(stats.counters.values())
         device_msg = ["{}: {}".format(counter, value)
                       for counter, value in stats.counters.items()
                       if value != 0]
@@ -151,25 +179,30 @@ def check_dev_stats(fs):
             msg.append("Device {}: {}".format(device.devid, ", ".join(device_msg)))
             state = STATE_CRITICAL
     summary.append("{} device(s)".format(len(devices)))
-    return state, msg, summary
+    perfdata = [('dev_errors', errors, 'c', '', 0, 0, '')]
+    return state, msg, summary, perfdata
 
 
 def check_filesystem(args, fs):
     state = STATE_OK
     msg = []
     summary = []
+    perfdata = []
 
-    usage_state, usage_msg, usage_summary = check_usage(args, fs)
+    usage_state, usage_msg, usage_summary, usage_perfdata = check_usage(args, fs)
     state = max(state, usage_state)
     msg.extend(usage_msg)
     summary.extend(usage_summary)
+    perfdata.extend(usage_perfdata)
 
-    dev_stats_state, dev_stats_msg, dev_stats_summary = check_dev_stats(fs)
+    dev_stats_state, dev_stats_msg, dev_stats_summary, dev_stats_perfdata = \
+        check_dev_stats(fs)
     state = max(state, dev_stats_state)
     msg.extend(dev_stats_msg)
     summary.extend(dev_stats_summary)
+    perfdata.extend(dev_stats_perfdata)
 
-    return state, msg, summary
+    return state, msg, summary, perfdata
 
 
 def mounted_btrfs_paths():
@@ -206,6 +239,7 @@ def main():
     state = STATE_OK
     fs_status = []
     summaries = []
+    perfdata = []
     fsids = set()
     for path in paths:
         try:
@@ -220,8 +254,9 @@ def main():
                     continue
                 fsids.add(fs.fsid)
                 try:
-                    fs_state, fs_msg, fs_summary = check_filesystem(args, fs)
+                    fs_state, fs_msg, fs_summary, fs_perfdata = check_filesystem(args, fs)
                     summaries.append("{}: {}".format(path, ", ".join(fs_summary)))
+                    perfdata.extend(format_perfdata(path, item) for item in fs_perfdata)
                 except OSError as e:
                     fs_state = STATE_UNKNOWN
                     fs_msg = ["Unable to check BTRFS filesystem: {}".format(e)]
@@ -231,7 +266,10 @@ def main():
             status += ": " + ", ".join(fs_msg)
         fs_status.append(status)
 
-    print("BTRFS {}: {}".format(state_str_map[state], "; ".join(fs_status)))
+    output = "BTRFS {}: {}".format(state_str_map[state], "; ".join(fs_status))
+    if len(perfdata) > 0:
+        output += " | " + " ".join(perfdata)
+    print(output)
     for summary in summaries:
         print(summary)
     return state
