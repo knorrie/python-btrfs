@@ -10,6 +10,7 @@
 import argparse
 import btrfs
 import os
+import re
 import sys
 
 STATE_OK = 0
@@ -23,6 +24,14 @@ state_str_map = {
     STATE_CRITICAL: 'CRITICAL',
     STATE_UNKNOWN: 'UNKNOWN',
 }
+
+# Order used to combine the states of several filesystems: an error on one
+# filesystem must not hide a CRITICAL state of another one.
+state_severity = [STATE_OK, STATE_UNKNOWN, STATE_WARNING, STATE_CRITICAL]
+
+
+def worst_state(state_a, state_b):
+    return max(state_a, state_b, key=state_severity.index)
 
 
 def get_args():
@@ -163,6 +172,20 @@ def check_filesystem(args, fs):
     return state, msg, summary
 
 
+def mounted_btrfs_paths():
+    """Return the mountpoints of all mounted btrfs filesystems, including
+    multiple mounts of the same filesystem."""
+    paths = []
+    with open('/proc/self/mounts') as mounts:
+        for line in mounts:
+            fields = line.split()
+            if len(fields) >= 3 and fields[2] == 'btrfs':
+                # Spaces and other special characters are escaped as \ooo
+                paths.append(re.sub(r'\\([0-7]{3})',
+                                    lambda match: chr(int(match.group(1), 8)), fields[1]))
+    return paths
+
+
 def main():
     args_state, args = get_args()
     if args_state != STATE_OK:
@@ -172,8 +195,8 @@ def main():
         paths = [args.mountpoint]
     else:
         try:
-            paths = btrfs.utils.mounted_filesystem_paths()
-        except Exception as e:
+            paths = mounted_btrfs_paths()
+        except OSError as e:
             print("BTRFS UNKNOWN: Unable to list mounted BTRFS filesystems: {}".format(e))
             return STATE_UNKNOWN
         if len(paths) == 0:
@@ -183,21 +206,28 @@ def main():
     state = STATE_OK
     msg = []
     summaries = []
+    fsids = set()
     for path in paths:
         # With a single filesystem the output stays as it always was
         prefix = "" if args.mountpoint is not None else "{}: ".format(path)
         try:
             fs = btrfs.FileSystem(path)
         except OSError as e:
-            print("BTRFS CRITICAL: Unable to open BTRFS filesystem at {}: {}".format(path, e))
-            return STATE_CRITICAL
-        try:
-            with fs:
+            state = worst_state(state, STATE_CRITICAL)
+            msg.append("Unable to open BTRFS filesystem at {}: {}".format(path, e))
+            continue
+        with fs:
+            # Subvolumes and other multiple mounts of a filesystem are checked once
+            if fs.fsid in fsids:
+                continue
+            fsids.add(fs.fsid)
+            try:
                 fs_state, fs_msg, fs_summary = check_filesystem(args, fs)
-        except OSError as e:
-            print("BTRFS UNKNOWN: Unable to check BTRFS filesystem at {}: {}".format(path, e))
-            return STATE_UNKNOWN
-        state = max(state, fs_state)
+            except OSError as e:
+                state = worst_state(state, STATE_UNKNOWN)
+                msg.append("Unable to check BTRFS filesystem at {}: {}".format(path, e))
+                continue
+        state = worst_state(state, fs_state)
         msg.extend(prefix + line for line in fs_msg)
         summaries.append(prefix + ", ".join(fs_summary))
 
