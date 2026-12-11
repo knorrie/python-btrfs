@@ -153,8 +153,6 @@ def check_dev_stats(fs):
             msg.append("Device {}: {}".format(device.devid, ", ".join(device_msg)))
             state = STATE_CRITICAL
     summary.append("{} device(s)".format(len(devices)))
-    if state != STATE_OK:
-        return state, msg, summary
     return state, msg, summary
 
 
