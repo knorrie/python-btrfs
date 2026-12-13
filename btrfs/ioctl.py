@@ -936,18 +936,20 @@ _balance_progress = struct.Struct('=3Q')
 class BalanceProgress(object):
     """Object representation of struct `btrfs_balance_progress`.
 
-    :ivar int state: current state of a running balance operation.
-
-    When a progress object is returned by :func:`~btrfs.ioctl.balance_v2` after
-    a successful uninterrupted run, the value of state is 0.
+    :ivar int state: state of a running or ended balance operation.
 
     When obtaining a progress object by calling
-    :func:`~btrfs.ioctl.balance_progress`, the possible state values (available
-    as attribute of this module) are:
+    :func:`~btrfs.ioctl.balance_progress`, while a balance operation is
+    running, the possible state flags (available as attribute of this module)
+    are:
 
     - `BALANCE_STATE_RUNNING`: Balance is running.
-    - `BALANCE_STATE_PAUSE_REQ`: Balance is running, but a pause is requested.
-    - `BALANCE_STATE_CANCEL_REQ`: Balance is running, but cancel is requested.
+    - `BALANCE_STATE_PAUSE_REQ`: A pause was requested.
+    - `BALANCE_STATE_CANCEL_REQ`: A cancel was requested.
+
+    A :class:`BalanceProgress` is also returned by
+    :func:`~btrfs.ioctl.balance_v2`, or it can be part of a raised
+    :class:`BalanceError` in case of a paused or canceled run.
 
     :ivar int expected: Estimated number of block groups that will be relocated
         to fulfill the request.
