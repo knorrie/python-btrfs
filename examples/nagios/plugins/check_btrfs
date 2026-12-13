@@ -62,6 +62,10 @@ def get_args():
         print("Mountpoint is not accessible: {}".format(args.mountpoint))
         return STATE_CRITICAL, args
 
+    if not os.path.ismount(args.mountpoint):
+        print("Path is not a mountpoint: {}".format(args.mountpoint))
+        return STATE_CRITICAL, args
+
     if args.allocated_warning_gib < 0:
         print("Allocated GiB warning threshold must be a positive integer value: {}".format(
             args.allocated_warning_gib))
