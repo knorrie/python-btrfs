@@ -154,32 +154,51 @@ def check_dev_stats(fs):
     return state, msg, summary
 
 
+def check_filesystem(args, fs):
+    state = STATE_OK
+    msg = []
+    summary = []
+
+    usage_state, usage_msg, usage_summary = check_usage(args, fs)
+    state = max(state, usage_state)
+    msg.extend(usage_msg)
+    summary.extend(usage_summary)
+
+    dev_stats_state, dev_stats_msg, dev_stats_summary = check_dev_stats(fs)
+    state = max(state, dev_stats_state)
+    msg.extend(dev_stats_msg)
+    summary.extend(dev_stats_summary)
+
+    return state, msg, summary
+
+
+def check_mountpoint(args, path):
+    try:
+        fs = btrfs.FileSystem(path)
+    except OSError as e:
+        return STATE_CRITICAL, ["Unable to open BTRFS filesystem: {}".format(e)], []
+    try:
+        with fs:
+            return check_filesystem(args, fs)
+    except Exception as e:
+        return STATE_UNKNOWN, ["Unable to check BTRFS filesystem: {}: {}".format(
+            type(e).__name__, e)], []
+
+
 def main():
     args_state, args = get_args()
     if args_state != STATE_OK:
         return args_state
 
-    with btrfs.FileSystem(args.mountpoint) as fs:
-        state = STATE_OK
-        msg = []
-        summary = []
-
-        usage_state, usage_msg, usage_summary = check_usage(args, fs)
-        state = max(state, usage_state)
-        msg.extend(usage_msg)
-        summary.extend(usage_summary)
-
-        dev_stats_state, dev_stats_msg, dev_stats_summary = check_dev_stats(fs)
-        state = max(state, dev_stats_state)
-        msg.extend(dev_stats_msg)
-        summary.extend(dev_stats_summary)
+    state, msg, summary = check_mountpoint(args, args.mountpoint)
 
     if len(msg) > 0:
         print("BTRFS {}: ".format(state_str_map[state]), end='')
         print(", ".join(msg))
     else:
         print("BTRFS OK")
-    print(", ".join(summary))
+    if len(summary) > 0:
+        print(", ".join(summary))
     return state
 
 
