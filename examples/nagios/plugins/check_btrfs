@@ -21,6 +21,7 @@
 import argparse
 import btrfs
 import os
+import re
 import sys
 
 STATE_OK = 0
@@ -34,6 +35,10 @@ state_str_map = {
     STATE_CRITICAL: 'CRITICAL',
     STATE_UNKNOWN: 'UNKNOWN',
 }
+
+# Order used to combine the states of several filesystems, so that an error
+# on one of them does not hide a WARNING or CRITICAL state of another one
+state_severity = [STATE_OK, STATE_UNKNOWN, STATE_WARNING, STATE_CRITICAL]
 
 
 def format_perfdata(label, value, uom, warning, critical, minimum, maximum):
@@ -55,21 +60,24 @@ def get_args():
     parser.add_argument('-acp', '--allocated-critical-percent', type=int, default=100,
                         help="Exit with CRITICAL status if more than the specified percent of "
                         "disk space is allocated")
-    parser.add_argument('-m', '--mountpoint', required=True,
-                        help="Path to the BTRFS mountpoint")
+    parser.add_argument('-m', '--mountpoint',
+                        help="Path to the BTRFS mountpoint. If not specified, all mounted "
+                        "BTRFS filesystems are checked: a filesystem that is not mounted "
+                        "is not checked and does not change the state")
     args = parser.parse_args()
 
-    if not os.path.exists(args.mountpoint):
-        print("BTRFS mountpoint does not exist: {}".format(args.mountpoint))
-        return STATE_CRITICAL, args
+    if args.mountpoint is not None:
+        if not os.path.exists(args.mountpoint):
+            print("BTRFS mountpoint does not exist: {}".format(args.mountpoint))
+            return STATE_CRITICAL, args
 
-    if not os.access(args.mountpoint, os.R_OK):
-        print("Mountpoint is not accessible: {}".format(args.mountpoint))
-        return STATE_CRITICAL, args
+        if not os.access(args.mountpoint, os.R_OK):
+            print("Mountpoint is not accessible: {}".format(args.mountpoint))
+            return STATE_CRITICAL, args
 
-    if not os.path.ismount(args.mountpoint):
-        print("Path is not a mountpoint: {}".format(args.mountpoint))
-        return STATE_CRITICAL, args
+        if not os.path.ismount(args.mountpoint):
+            print("Path is not a mountpoint: {}".format(args.mountpoint))
+            return STATE_CRITICAL, args
 
     if args.allocated_warning_gib < 0:
         print("Allocated GiB warning threshold must be a positive integer value: {}".format(
@@ -202,17 +210,77 @@ def check_filesystem(args, fs):
     return state, msg, summary, perfdata
 
 
-def check_mountpoint(args, path):
+def check_mountpoint(args, path, checked_fsids):
+    """Check the filesystem mounted at path, or return None if it was already
+    checked through another mountpoint."""
     try:
         fs = btrfs.FileSystem(path)
     except OSError as e:
         return STATE_CRITICAL, ["Unable to open BTRFS filesystem: {}".format(e)], [], []
     try:
         with fs:
+            if fs.fsid in checked_fsids:
+                return None
+            checked_fsids.add(fs.fsid)
             return check_filesystem(args, fs)
     except Exception as e:
         return STATE_UNKNOWN, ["Unable to check BTRFS filesystem: {}: {}".format(
             type(e).__name__, e)], [], []
+
+
+def mounted_btrfs_paths():
+    """Return the mountpoints of all mounted btrfs filesystems.
+
+    Unlike btrfs.utils.mounted_filesystem_paths, the filesystems are not
+    opened here, so that one that cannot be opened is reported by the check
+    instead of stopping it."""
+    paths = []
+    with open('/proc/self/mounts') as mounts:
+        for line in mounts:
+            fields = line.split()
+            if fields[2] == 'btrfs':
+                # Spaces and other special characters are escaped as \ooo
+                paths.append(re.sub(r'\\([0-7]{3})',
+                                    lambda match: chr(int(match.group(1), 8)), fields[1]))
+    return paths
+
+
+def check_all(args):
+    try:
+        paths = mounted_btrfs_paths()
+    except OSError as e:
+        print("BTRFS UNKNOWN: Unable to list mounted BTRFS filesystems: {}".format(e))
+        return STATE_UNKNOWN
+    if len(paths) == 0:
+        print("BTRFS UNKNOWN: No mounted BTRFS filesystems found")
+        return STATE_UNKNOWN
+
+    state = STATE_OK
+    status = []
+    summaries = []
+    perfdata = []
+    checked_fsids = set()
+    for path in paths:
+        result = check_mountpoint(args, path, checked_fsids)
+        if result is None:
+            continue
+        fs_state, fs_msg, fs_summary, fs_perfdata = result
+        state = max(state, fs_state, key=state_severity.index)
+        if len(fs_msg) > 0:
+            status.append("{} {}: {}".format(path, state_str_map[fs_state], ", ".join(fs_msg)))
+        else:
+            status.append("{} {}".format(path, state_str_map[fs_state]))
+        if len(fs_summary) > 0:
+            summaries.append("{}: {}".format(path, ", ".join(fs_summary)))
+        perfdata.extend(("{} {}".format(path, item[0]),) + item[1:] for item in fs_perfdata)
+
+    print("BTRFS {}: {}".format(state_str_map[state], "; ".join(status)), end='')
+    if len(perfdata) > 0:
+        print(" | " + " ".join(format_perfdata(*item) for item in perfdata), end='')
+    print()
+    for summary in summaries:
+        print(summary)
+    return state
 
 
 def main():
@@ -220,7 +288,10 @@ def main():
     if args_state != STATE_OK:
         return args_state
 
-    state, msg, summary, perfdata = check_mountpoint(args, args.mountpoint)
+    if args.mountpoint is None:
+        return check_all(args)
+
+    state, msg, summary, perfdata = check_mountpoint(args, args.mountpoint, set())
 
     if len(msg) > 0:
         print("BTRFS {}: ".format(state_str_map[state]), end='')
