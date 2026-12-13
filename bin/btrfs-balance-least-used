@@ -87,6 +87,13 @@ def balance_one_block_group(fs, block_groups, max_used_pct):
         end_time = time.time()
         print(" duration {} sec".format(int(end_time - start_time)))
         raise
+    except btrfs.ioctl.BalanceError as be:
+        if be.errno != errno.ECANCELED:
+            raise
+        progress = be.progress
+        end_time = time.time()
+        print(" duration {} sec total {}".format(int(end_time - start_time), progress.considered))
+        raise
 
 
 def parse_args():
