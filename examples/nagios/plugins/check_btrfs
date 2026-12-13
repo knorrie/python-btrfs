@@ -36,6 +36,11 @@ state_str_map = {
 }
 
 
+def format_perfdata(label, value, uom, warning, critical, minimum, maximum):
+    return "'{}'={}{};{};{};{};{}".format(label.replace("'", "''"), value, uom,
+                                          warning, critical, minimum, maximum).rstrip(';')
+
+
 def get_args():
     parser = argparse.ArgumentParser("Check BTRFS filesystem usage")
     parser.add_argument('-awg', '--allocated-warning-gib', type=int, default=0,
@@ -134,20 +139,36 @@ def check_usage(args, fs):
         bups(usage.unallocatable_soft), bups(usage.unallocatable_reclaimable)))
     summary.append("Virtual used: {} ({}%)".format(bups(usage.virtual_used), used_pct))
 
+    # The checks above alert at a value equal to the threshold, a Nagios
+    # range alerts only above it
+    perfdata = [
+        ('allocated', usage.allocated, 'B', '', '', 0, usage.allocatable),
+        ('allocated_pct', allocated_pct, '%',
+         "~:{}".format(args.allocated_warning_percent - 1),
+         "~:{}".format(args.allocated_critical_percent - 1), 0, 100),
+        ('unallocated', usage.allocatable_left, 'B',
+         "{}:".format(args.allocated_warning_gib * GiB) if args.allocated_warning_gib else '',
+         "{}:".format(args.allocated_critical_gib * GiB) if args.allocated_critical_gib else '',
+         0, usage.allocatable),
+        ('used', usage.virtual_used, 'B', '', '', 0, usage.virtual_used + usage.free_data),
+    ]
+
     if critical:
-        return STATE_CRITICAL, msg, summary
+        return STATE_CRITICAL, msg, summary, perfdata
     if warning:
-        return STATE_WARNING, msg, summary
-    return STATE_OK, msg, summary
+        return STATE_WARNING, msg, summary, perfdata
+    return STATE_OK, msg, summary, perfdata
 
 
 def check_dev_stats(fs):
     state = STATE_OK
     msg = []
     summary = []
+    errors = 0
     devices = list(fs.devices())
     for device in devices:
         stats = fs.dev_stats(device.devid)
+        errors += sum(stats.counters.values())
         device_msg = ["{}: {}".format(counter, value)
                       for counter, value in stats.counters.items()
                       if value != 0]
@@ -155,38 +176,43 @@ def check_dev_stats(fs):
             msg.append("Device {}: {}".format(device.devid, ", ".join(device_msg)))
             state = STATE_CRITICAL
     summary.append("{} device(s)".format(len(devices)))
-    return state, msg, summary
+    perfdata = [('dev_errors', errors, 'c', '', 0, 0, '')]
+    return state, msg, summary, perfdata
 
 
 def check_filesystem(args, fs):
     state = STATE_OK
     msg = []
     summary = []
+    perfdata = []
 
-    usage_state, usage_msg, usage_summary = check_usage(args, fs)
+    usage_state, usage_msg, usage_summary, usage_perfdata = check_usage(args, fs)
     state = max(state, usage_state)
     msg.extend(usage_msg)
     summary.extend(usage_summary)
+    perfdata.extend(usage_perfdata)
 
-    dev_stats_state, dev_stats_msg, dev_stats_summary = check_dev_stats(fs)
+    dev_stats_state, dev_stats_msg, dev_stats_summary, dev_stats_perfdata = \
+        check_dev_stats(fs)
     state = max(state, dev_stats_state)
     msg.extend(dev_stats_msg)
     summary.extend(dev_stats_summary)
+    perfdata.extend(dev_stats_perfdata)
 
-    return state, msg, summary
+    return state, msg, summary, perfdata
 
 
 def check_mountpoint(args, path):
     try:
         fs = btrfs.FileSystem(path)
     except OSError as e:
-        return STATE_CRITICAL, ["Unable to open BTRFS filesystem: {}".format(e)], []
+        return STATE_CRITICAL, ["Unable to open BTRFS filesystem: {}".format(e)], [], []
     try:
         with fs:
             return check_filesystem(args, fs)
     except Exception as e:
         return STATE_UNKNOWN, ["Unable to check BTRFS filesystem: {}: {}".format(
-            type(e).__name__, e)], []
+            type(e).__name__, e)], [], []
 
 
 def main():
@@ -194,13 +220,16 @@ def main():
     if args_state != STATE_OK:
         return args_state
 
-    state, msg, summary = check_mountpoint(args, args.mountpoint)
+    state, msg, summary, perfdata = check_mountpoint(args, args.mountpoint)
 
     if len(msg) > 0:
         print("BTRFS {}: ".format(state_str_map[state]), end='')
-        print(", ".join(msg))
+        print(", ".join(msg), end='')
     else:
-        print("BTRFS OK")
+        print("BTRFS OK", end='')
+    if len(perfdata) > 0:
+        print(" | " + " ".join(format_perfdata(*item) for item in perfdata), end='')
+    print()
     if len(summary) > 0:
         print(", ".join(summary))
     return state
