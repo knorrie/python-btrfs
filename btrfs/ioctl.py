@@ -1002,14 +1002,18 @@ class BalanceError(Exception):
     :ivar int errno: An errno errorcode that was returned when executing the
         ioctl call in one of the balance related functions.
     :ivar str msg: A message describing the error condition.
+    :ivar :class:`BalanceProgress` progress: Progress information about a
+        paused or canceled balance. This field will only be filled when a
+        :class:`BalanceError` is raised by :func:`balance_v2`.
 
     Refer to the documentation of the different functions who can raise this
     error for more information about combinations of the state and errno
     numbers that can be expected, and about what they mean.
     """
-    def __init__(self, state, msg):
+    def __init__(self, state, msg, progress=None):
         self.state = state
         self.msg = msg
+        self.progress = progress
 
     @property
     def errno(self):
@@ -1090,12 +1094,15 @@ def balance_v2(fd, data_args=None, meta_args=None, sys_args=None, force=False, r
     except OSError as oserror:
         pos = _ioctl_balance_args[0].size
         state, = _ioctl_balance_args[1].unpack_from(args, pos)
+        progress = None
         errorcode = errno.errorcode[oserror.errno]
         if oserror.errno == errno.ECANCELED:
             if state & BALANCE_STATE_PAUSE_REQ:
                 msg = "Balance paused by user"
             if state & BALANCE_STATE_CANCEL_REQ:
                 msg = "Balance canceled by user"
+            pos = sum(x.size for x in _ioctl_balance_args[:5])
+            progress = BalanceProgress(state, *_balance_progress.unpack_from(args, pos))
         elif oserror.errno == errno.ENOTCONN and resume:
             msg = "Balance resume failed: Not in progress ({})".format(errorcode)
         elif oserror.errno == errno.EINPROGRESS:
@@ -1106,7 +1113,7 @@ def balance_v2(fd, data_args=None, meta_args=None, sys_args=None, force=False, r
         else:
             msg = "Error during balancing, there may be more info in dmesg: {}, " \
                 "state {}".format(errorcode, _balance_state_str(state))
-        raise BalanceError(state, msg) from None
+        raise BalanceError(state, msg, progress) from None
     pos = _ioctl_balance_args[0].size
     state, = _ioctl_balance_args[1].unpack_from(args, pos)
     pos = sum(x.size for x in _ioctl_balance_args[:5])
