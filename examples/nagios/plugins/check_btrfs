@@ -180,6 +180,9 @@ def check_dev_stats(fs):
         device_msg = ["{}: {}".format(counter, value)
                       for counter, value in stats.counters.items()
                       if value != 0]
+        # The kernel has no path for a device that was missing at mount time
+        if fs.dev_info(device.devid).path == '':
+            device_msg.insert(0, "missing")
         if len(device_msg) > 0:
             msg.append("Device {}: {}".format(device.devid, ", ".join(device_msg)))
             state = STATE_CRITICAL
